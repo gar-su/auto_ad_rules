@@ -377,13 +377,15 @@
             font-size: 14px;
             min-width: 180px;
         }
-        .condition-row.cond-dup {
+        .condition-row.cond-dup,
+        .condition-row.cond-ltv-warn {
             background: #fdf2f2;
             outline: 1px solid #e74c3c;
             outline-offset: 2px;
             border-radius: 4px;
         }
-        .cond-dup-tip {
+        .cond-dup-tip,
+        .cond-ltv-warn-tip {
             color: #e74c3c;
             font-size: 12px;
             white-space: nowrap;
@@ -1141,7 +1143,7 @@
     const APP_TYPE_CONFIG = {
         fb: {
             label: 'FB',
-            metrics: ['CPI', '老达标率', '新达标率', 'ROI', '消耗', '展示', '智能控损判定'],
+            metrics: ['CPI', '老达标率', '新达标率', 'ROI', '预估LTV ROI', '消耗', '展示', '智能控损判定'],
             showChannel: true,
             accounts: [
                 { name: 'FB-MAD-NS- FHH-西五-M13-0410-3', id: '25801740262838890' },
@@ -1580,6 +1582,7 @@
         renderAccountTable(config.accounts);
         renderMetricSelects(config.metrics);
         syncMetricModes();
+        checkConditionRules();
 
         const isMiniProgram = appTypeSelect.value === 'tt';
         document.getElementById('miniProgramFormItem').style.display = isMiniProgram ? '' : 'none';
@@ -1712,8 +1715,7 @@
         return row;
     }
 
-    // 同一 AND 组内「指标 + 统计范围」不可重复；跨 OR 组不校验
-    function checkTriggerDuplicates() {
+    function getConditionGroups() {
         const groups = [];
         let group = [];
         for (const node of condContainer.children) {
@@ -1725,6 +1727,12 @@
             }
         }
         if (group.length) groups.push(group);
+        return groups;
+    }
+
+    // 同一 AND 组内「指标 + 统计范围」不可重复；跨 OR 组不校验
+    function checkTriggerDuplicates() {
+        const groups = getConditionGroups();
 
         condContainer.querySelectorAll('.condition-row').forEach(row => {
             row.classList.remove('cond-dup');
@@ -1756,10 +1764,49 @@
         return conflicts;
     }
 
+    // 预估LTV ROI 仅允许与其它条件以「且」组合：其所在 AND 组内不能只有该指标
+    const LTV_METRIC = '预估LTV ROI';
+
+    function isLtvRow(row) {
+        return (row.querySelector('.metric-select')?.value || '') === LTV_METRIC;
+    }
+
+    function checkLtvUsage() {
+        const groups = getConditionGroups();
+        condContainer.querySelectorAll('.condition-row').forEach(row => {
+            row.classList.remove('cond-ltv-warn');
+            row.querySelector('.cond-ltv-warn-tip')?.remove();
+        });
+
+        const mark = (row, tipText) => {
+            row.classList.add('cond-ltv-warn');
+            if (row.querySelector('.cond-ltv-warn-tip')) return;
+            const tip = document.createElement('span');
+            tip.className = 'cond-ltv-warn-tip';
+            tip.textContent = tipText;
+            row.appendChild(tip);
+        };
+
+        const conflicts = [];
+        groups.forEach(rows => {
+            if (!rows.some(isLtvRow) || !rows.every(isLtvRow)) return;
+            rows.forEach(row => mark(row, '预估LTV ROI 不能单独作为触发条件'));
+            if (!conflicts.includes('「预估LTV ROI」不能单独作为触发条件')) {
+                conflicts.push('「预估LTV ROI」不能单独作为触发条件');
+            }
+        });
+        return conflicts;
+    }
+
+    function checkConditionRules() {
+        checkTriggerDuplicates();
+        checkLtvUsage();
+    }
+
     condContainer.addEventListener('change', e => {
         const metricSel = e.target.closest('.metric-select');
         if (metricSel) applyMetricMode(metricSel.closest('.condition-row'));
-        checkTriggerDuplicates();
+        checkConditionRules();
     });
 
     condContainer.addEventListener('click', e => {
@@ -1771,7 +1818,7 @@
         // "+" on a row: insert a reset (empty) row after
         if (btnAdd && btnAdd.closest('.condition-row')) {
             btnAdd.closest('.condition-row').after(createConditionRow());
-            checkTriggerDuplicates();
+            checkConditionRules();
             return;
         }
 
@@ -1803,7 +1850,7 @@
                 else if (isNextOr) nextOr.remove(); // or-line below (first group case)
             }
             row.remove();
-            checkTriggerDuplicates();
+            checkConditionRules();
             return;
         }
 
@@ -1815,7 +1862,7 @@
             const newRow = createConditionRow();
             addOr.before(orLine);
             addOr.before(newRow);
-            checkTriggerDuplicates();
+            checkConditionRules();
         }
     });
 
@@ -2068,6 +2115,12 @@
 
     // ========== 7. 保存 -- 收集表单数据 ==========
     document.querySelector('.save-btn').addEventListener('click', () => {
+        const ltvConflicts = checkLtvUsage();
+        if (ltvConflicts.length) {
+            alert(`预估LTV ROI 使用方式无效：${ltvConflicts.join('；')}。预估LTV ROI 需与其它条件以「且」组合使用，不能单独作为触发条件。`);
+            return;
+        }
+
         const dupConflicts = checkTriggerDuplicates();
         if (dupConflicts.length) {
             alert(`触发条件存在重复：${dupConflicts.join('；')}。同一规则组内相同指标需选择不同的统计范围。`);
